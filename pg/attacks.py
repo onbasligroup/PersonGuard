@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.stats import beta, rankdata
 
-from smdp.accounting import noise_multiplier
-from smdp.mechanism import clip_rows, release
+from pgcore.accounting import noise_multiplier
+from pgcore.mechanism import clip_rows, release
 
 
 def _scores(values) -> np.ndarray:

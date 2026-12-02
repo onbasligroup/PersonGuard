@@ -14,15 +14,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "pg")]
 
-from smdp.accounting import BudgetLedger, gdp_mu, gdp_to_eps
-from smdp.features import load_many
-from smdp.mechanism import (clip_rows, error_decomposition, james_stein_toward_reference,
+from pgcore.accounting import BudgetLedger, gdp_mu, gdp_to_eps
+from pgcore.features import load_many
+from pgcore.mechanism import (clip_rows, error_decomposition, james_stein_toward_reference,
                             release as gaussian_release)
-from smdp.metrics import curve_metrics
-from smdp.splits import assert_disjoint, hash_split, reliable_person_mask, select
+from pgcore.metrics import curve_metrics
+from pgcore.splits import assert_disjoint, hash_split, reliable_person_mask, select
 from reliability import (build_candidates, certify_and_decide, exponential_select,
-                         noise_z, public_gate_biases, public_gate_decision, public_tune,
-                         stress_cohorts)
+                         matched_false_accept, noise_z, one_query_decide, public_gate_biases,
+                         public_gate_decision, public_tune, stress_cohorts)
 from attacks import (canary_audit, canary_audit_windows, eps_lower_bound, eps_lower_bound_details,
                      linkage_reid, run_membership, run_window_membership)
 
@@ -87,6 +87,10 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
     delta = float(cfg["delta"])
     draws, cohorts = int(cfg["draws"]), int(cfg["cohorts"])
     sel, cert = cfg["selection"], cfg["certificate"]
+    extra_cfg = cfg.get("extra", {})
+    one_query = bool(extra_cfg.get("one_query_certificate", False))
+    unc_tuned = bool(extra_cfg.get("uncentred_tuned", False))
+    beta1 = float(extra_cfg.get("one_query_level", matched_false_accept(cert["alpha"])))
     for si in scen_ids:
         sc = cfg["scenarios"][si]
         pub_all, priv_all = resolve_scenario(meta, sc)
@@ -110,6 +114,8 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
             fixed = build_candidates(X_ref, cfg["bases_fixed"], cfg["k_grid"], cfg["C_quantiles"], include_public_only=False)
             dc_only = [c for c in fixed if c.basis == "dct" and c.k == 1]
             unc = build_candidates(P_ref, ["full", "dct"], [7], cfg["C_quantiles"], include_public_only=False)
+            unc_grid = (build_candidates(P_ref, ["dct"], cfg["k_grid"], cfg["C_quantiles"], include_public_only=False)
+                        if unc_tuned else [])
             sel_c = build_candidates(X_ref, sel["bases"], sel["k_grid"], sel["C_quantiles"])
             rows, decomp = [], []
             for n in cfg["n_grid"]:
@@ -140,6 +146,7 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
                     t_rnd = public_tune(rnd, G_val, n, R, z)
                     t_unc_full = public_tune([c for c in unc if c.basis == "full"], G_unc, n, np.inf, z, False)["all"]
                     t_unc_dct = public_tune([c for c in unc if c.basis == "dct"], G_unc, n, np.inf, z, False)["all"]
+                    t_unc_grid = public_tune(unc_grid, G_unc, n, np.inf, z, False)["all"] if unc_tuned else None
                     for c, ci in enumerate(cohort_idx):
                         S = Q[ci]
                         mu = S.mean(0)
@@ -172,6 +179,8 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
                                     ("dc_only_centred", t_dc, X, r, R),
                                     *[(f"{b}_centred", tuned[b], X, r, R) for b in cfg["bases_fixed"] if b in tuned],
                                     *[(f"random_dc_centred_{key}", cnd, X, r, R) for key, cnd in t_rnd.items()]]
+                        if unc_tuned:
+                            variants.append(("dct_uncentred_tuned", t_unc_grid, S, zero, np.inf))
                         for name, cand, Xc, rr, RR in variants:
                             rng = np.random.default_rng(seed_of(cfg["seed"], sc["name"], L, n, eps, c, name))
                             co, s, sensitivity = coeff_release(cand, Xc, eps, delta, RR, rng, draws)
@@ -191,7 +200,7 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
                         for tag, use_cert in (("private_select", False), ("private_select_cert", True)):
                             erel = eps - e_sel - (e_cert if use_cert else 0.)
                             zz = noise_z(erel, delta)
-                            produced = []
+                            produced, produced1 = [], []
                             for draw in range(draws):
                                 rng = np.random.default_rng(seed_of(cfg["seed"], sc["name"], L, n, eps, c, tag, draw))
                                 chosen, _ = exponential_select(sel_c, X, n, R, zz, e_sel, rng)
@@ -215,6 +224,18 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
                                 if use_cert:
                                     res = certify_and_decide(Y, r, mu_R, n, R, e_cert, cert["alpha"], rng,
                                                             mode=cert["mode"], tol=cert.get("tol"))
+                                    if one_query:
+                                        rng1 = np.random.default_rng(seed_of(cfg["seed"], sc["name"], L, n, eps, c,
+                                                                             "private_select_cert1", draw))
+                                        one = one_query_decide(Y, r, mu_R, n, R, e_cert, beta1, rng1)
+                                        produced1.append((one["published"], {
+                                            **extra, "accept_rate": float(one["accepted"][0]),
+                                            "certificate_applies_to": "candidate_before_abstention",
+                                            "candidate_rmse_db_vs_muR": float(10 * one["err_Y_vs_muR"][0] / np.sqrt(d)),
+                                            "cert1_margin_db": float(10 * one["margin"][0] / np.sqrt(d)),
+                                            "cert1_scale_db": float(10 * one["scale"] / np.sqrt(d)),
+                                            "cert1_statistic": float(one["statistic"][0]),
+                                            "cert1_level": beta1}))
                                     extra.update({"accept_rate": float(res["accepted"][0]), "coverage": float(res["covered"][0]),
                                                   "U_rmse_db": float(10 * res["U"][0] / np.sqrt(d)),
                                                   "certificate_applies_to": "candidate_before_abstention",
@@ -237,6 +258,24 @@ def run_utility(cfg, meta, feats, scen_ids, caps, out):
                                         ge, Yg = dict(ed), Yd
                                     ge.update(g)
                                     append(tag + "_gated", Yg, ge)
+                            for Y1, e1 in produced1:
+                                append("private_select_cert1", Y1, e1)
+                            if produced1 and tag in gates:
+                                g = gates[tag]
+                                for Y1, e1 in produced1:
+                                    if g["gate_on"]:
+                                        ge = {"k": 0, "C": 0., "R": R, "chosen": "public_gate", "sigma": 0.,
+                                              "draw_offset": e1["draw_offset"],
+                                              "accounted_eps": 0., "accounted_delta": 0.,
+                                              "privacy_status": "OUTPUT_DEPENDS_ONLY_ON_PUBLIC_DATA",
+                                              "privacy_accounting": "public_gate_reference_zero_cost",
+                                              "privacy_ledger": "public gate on: released output is the public reference; the benchmark still evaluates the ungated method separately",
+                                              "accounting_scope": "one_invocation"}
+                                        Yg = r[None].copy()
+                                    else:
+                                        ge, Yg = dict(e1), Y1
+                                    ge.update(g)
+                                    append("private_select_cert1_gated", Yg, ge)
             tag = f"{sc['name']}_L{L}"
             pd.DataFrame(rows).to_csv(out / f"utility_{tag}.csv.gz", index=False)
             pd.DataFrame(decomp).to_csv(out / f"decomposition_{tag}.csv.gz", index=False)
@@ -305,7 +344,7 @@ def run_attacks(cfg, meta, feats, out):
                           "scores_file": "audit_scores.npz",
                           "auc_canary": audited["auc"], "confidence_cell": cell_conf,
                           "confidence_family": conf, "planned_cells": planned_cells,
-                          "neighboring_pair": "fixed_replace_one_person", "release_path": "smdp.mechanism.release"})
+                          "neighboring_pair": "fixed_replace_one_person", "release_path": "pgcore.mechanism.release"})
             W = feats.get("PG_windows")
             wcap = int(ac.get("window_cap", 2))
             if W is not None and W.shape[1] >= wcap:

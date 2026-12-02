@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from smdp.accounting import noise_multiplier
-from smdp.bases import make_basis
-from smdp.mechanism import clip_rows, release as gaussian_release
+from pgcore.accounting import noise_multiplier
+from pgcore.bases import make_basis
+from pgcore.mechanism import clip_rows, release as gaussian_release
 
 
 @dataclass
@@ -163,7 +163,38 @@ def certify_and_decide(Y: np.ndarray, r_ref: np.ndarray, mu_R: np.ndarray, n: in
             "covered": err_Y <= U, "err_Y_vs_muR": err_Y,
             "certificate_target": "outer_clipped_empirical_mean",
             "certificate_applies_to": "candidate_before_abstention",
-            "joint_false_acceptance_bound": 2 * alpha if mode == "beat_public" else alpha}
+            "joint_false_acceptance_bound": matched_false_accept(alpha) if mode == "beat_public" else alpha}
+
+
+def matched_false_accept(alpha: float) -> float:
+    if not 0 < alpha < .5:
+        raise ValueError("certificate alpha must lie in (0,.5)")
+    return float(2.0 * alpha ** 2 * (1.0 + np.log(1.0 / (2.0 * alpha))))
+
+
+def one_query_decide(Y: np.ndarray, r_ref: np.ndarray, mu_R: np.ndarray, n: int, R: float,
+                     eps_cert: float, beta: float, rng: np.random.Generator) -> dict:
+    Y, r_ref, mu_R = np.asarray(Y, float), np.asarray(r_ref, float), np.asarray(mu_R, float)
+    if Y.ndim != 2 or Y.shape[1:] != r_ref.shape or mu_R.shape != r_ref.shape:
+        raise ValueError("Y must be (draws,d), reference and clipped target must have shape (d,)")
+    if not all(np.isfinite(a).all() for a in (Y, r_ref, mu_R)):
+        raise ValueError("certificate inputs must be finite")
+    if n < 1 or not np.isfinite(R) or R <= 0 or not np.isfinite(eps_cert) or eps_cert <= 0:
+        raise ValueError("one-query rule needs n>=1, positive finite R and positive eps_cert")
+    if not 0 < beta <= .5:
+        raise ValueError("false-accept level must lie in (0,.5]")
+    V = Y - r_ref[None, :]
+    length = np.linalg.norm(V, axis=1)
+    moved = length > 0
+    S = np.zeros(len(Y))
+    S[moved] = (V[moved] @ (mu_R - r_ref)) / length[moved]
+    b = 2.0 * R / (n * eps_cert)
+    margin = S - length / 2.0
+    stat = (margin + rng.laplace(0.0, b, size=len(Y))) / b
+    accept = moved & (stat > np.log(1.0 / (2.0 * beta)))
+    published = np.where(accept[:, None], Y, r_ref[None, :])
+    return {"published": published, "accepted": accept, "margin": margin, "statistic": stat, "scale": b,
+            "err_Y_vs_muR": np.linalg.norm(Y - mu_R, axis=1), "false_accept_level": beta}
 
 
 def band_workload(freqs: np.ndarray, bands) -> np.ndarray:
