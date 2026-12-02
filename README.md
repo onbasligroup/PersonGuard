@@ -1,18 +1,19 @@
 # PersonGuard
 
-Code for the paper "Person, Not Window: Auditable Differentially Private Release of ECG Spectra under Public-Reference Mismatch".
+Code for the PersonGuard paper.
 
 PersonGuard releases the mean ECG power spectrum of a private cohort with differential privacy at the level of the person. Only the difference from a public reference spectrum is released, after projection onto a small smooth basis. A public gate and an optional certificate decide whether the release is worth publishing.
 
 ## Layout
 
 ```
-src/smdp/                 spectra, bases, Gaussian mechanism, accounting, data readers
+src/pgcore/               spectra, bases, Gaussian mechanism, accounting, data readers
 pg/run_pg.py              benchmark (utility, attacks, window audit)
 pg/reliability.py         basis selection, public gate, certificate
 pg/attacks.py             membership inference, canary audit, linkage
 scripts/prepare_data.py   download, MIMIC labels, feature extraction
 analysis/summarize.py     tables and figures
+analysis/extra_summary.py summary of the one-query certificate and the uncentred comparison
 configs/pg.yaml           settings used in the paper
 configs/pg_cert_replication.yaml   certificate replication (seed 7777)
 ```
@@ -67,6 +68,12 @@ python pg/run_pg.py --config configs/pg.yaml --part window_audit
 python analysis/summarize.py --config configs/pg.yaml
 ```
 
-One scenario or window cap can be run with `--scenario` and `--cap`. Results are written to `results/pg`, tables and figures to `results/pg/paper`. The certificate replication uses `configs/pg_cert_replication.yaml` with `--part utility --scenario in_dist_ptbxl --cap 64`.
+One scenario or window cap can be run with `--scenario` (its position in the config, from 0) and `--cap`. Results are written to `results/pg`, tables and figures to `results/pg/paper`. The certificate replication uses `configs/pg_cert_replication.yaml` with `--part utility --scenario 0 --cap 64`.
+
+The `extra` block of `configs/pg.yaml` adds two comparisons to the utility run: a one-query certificate applied to the same candidates, and an uncentred DCT release tuned by the same public rule as the centred one. Without that block the run has the original 20 methods and the same numbers.
+
+```
+python analysis/extra_summary.py --new results/pg
+```
 
 The fixed seeds are for reproducing the experiments. A real release needs fresh randomness.

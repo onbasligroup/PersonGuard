@@ -209,7 +209,7 @@ def labels_icd(hosp, ecg, out, window_days):
 
 
 def featurize(a):
-    from smdp.features import merge_shards, run_shard
+    from pgcore.features import merge_shards, run_shard
     if a.merge:
         merge_shards(Path(a.out) / (a.name or a.dataset), allow_read_errors=a.allow_read_errors)
     else:
