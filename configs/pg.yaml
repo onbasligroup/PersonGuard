@@ -30,6 +30,9 @@ certificate:
   eps_frac_cert: 0.1
   alpha: 0.05
   mode: beat_public
+extra:
+  one_query_certificate: true
+  uncentred_tuned: true
 scenarios:
   - name: in_dist_ptbxl
     pool: "dataset == 'ptbxl'"
