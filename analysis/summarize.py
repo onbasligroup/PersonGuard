@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import NullLocator
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"src"))
-from smdp.stats import cluster_bootstrap_ci, paired_tests
+from pgcore.stats import cluster_bootstrap_ci, paired_tests
 
 
 MAIN_METHODS = {
